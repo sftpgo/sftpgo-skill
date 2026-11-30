@@ -1,352 +1,144 @@
 # Pitfalls
 
-Common mistakes when writing SFTPGo Event Action templates. Each item includes the broken version, the fix, and the reason.
+Mistakes that caused real issues, grouped by area. Each item gives the symptom or the broken form, the cause and the fix.
 
-## 1. Missing dot prefix — `{{Name}}` instead of `{{.Name}}`
+## Templates
 
-**Broken:**
-
-```gotemplate
-User {{Name}} uploaded file {{VirtualPath}}
-```
-
-**Fix:**
+### 1. Missing dot prefix — `{{Name}}` instead of `{{.Name}}`
 
 ```gotemplate
-User {{.Name}} uploaded file {{.VirtualPath}}
+User {{Name}} uploaded {{VirtualPath}}     {{/* broken */}}
+User {{.Name}} uploaded {{.VirtualPath}}   {{/* fixed  */}}
 ```
 
-**Why.** SFTPGo uses Go `text/template`. `{{Name}}` is parsed as a reference to a function or method named `Name` in the FuncMap — it is not registered, so the template **fails to parse** at action-save time and the API returns a validation error.
+Go `text/template` parses `{{Name}}` as a call to a function named `Name`, which is not registered: the template fails to parse and the save returns a validation error. Some legacy examples, including a few in the OpenAPI spec, show the dotless form: they are wrong.
 
-A handful of legacy documentation examples (including some in the OpenAPI spec) show the dotless form — those examples are incorrect. Always use the dot.
-
-## 2. `.IDPFields "claim"` for a claim that isn't in `custom_fields`
-
-**Broken** (OIDC binding has `custom_fields: ["email"]`, but template reads `sftpgo_role`):
+### 2. Unescaped dynamic content in a JSON body
 
 ```gotemplate
-{{- $role := index .IDPFields "sftpgo_role" -}}
-{{- if eq $role "app.power-user" -}}
-  "groups": [{"type":1,"name":"power-users"}]
-{{- else -}}
-  "groups": [{"type":1,"name":"standard-users"}]
-{{- end }}
+{"user":"{{.Name}}","path":"{{.VirtualPath}}"}                                  {{/* broken */}}
+{"user":{{toJson .Name}},"path":{{toJson .VirtualPath}}}                        {{/* fixed  */}}
+{"user":"{{.Name | toJsonUnquoted}}","path":"{{.VirtualPath | toJsonUnquoted}}"} {{/* inside quotes */}}
 ```
 
-**Fix** — list the claim in the OIDC binding's `custom_fields` array (e.g. `custom_fields: ["email", "sftpgo_role"]`). Then `index .IDPFields "sftpgo_role"` returns the value as expected.
+A `"` in a username or a `\` in a path breaks the JSON. Never hand-roll quoting for dynamic data.
 
-**Why.** `.IDPFields` is a selective projection of the OIDC token claims, controlled by the binding's `custom_fields` config. Claims not listed there are **never** copied into `.IDPFields`. SFTPGo's IDP login event does **not** auto-populate `.Role` or `.Email` from the role/email claims either — the value the binding's `role_field` resolves to drives the JIT user/admin shape but is not exposed on the EventParams. So if your template needs the role inside the rendered output, the only way is to also list the role claim in `custom_fields`.
+### 3. Function signatures written from memory
 
-This was the #1 real-world customer pitfall on OIDC integrations: the template silently defaulted to the "else" branch because the conditional field was always nil.
+- `stringReplace` is `(s, old, new)` and `stringJoin` is `(strs, sep)`, as in the `strings` package: `{{stringJoin .Errors ", "}}`. The separator first (`stringJoin "," .Errors`) is a runtime error.
+- `pathJoin` takes one `[]string`, it is not variadic: `{{pathJoin (stringSlice "/home" .Name "inbox")}}`, not `{{pathJoin "/home" .Name "inbox"}}`.
 
-## 3. `.IDPFields.claim` returns a string **or** a slice
+## Event context
 
-**Broken** — the template assumes the claim is always a string:
+### 4. Template compiles but fields render empty: trigger and field mismatch
+
+Every key always exists in the map, so the template compiles; the values are just zero for triggers that do not set them. A schedule rule has no `.VirtualPath` or `.ObjectName`: use chained data (`.RetentionChecks` after a retention action) or a filesystem/provider rule. `pre-*` events fire before the data is seen, so `.FileSize` and `.Elapsed` are `0`: condition size logic on `eq .Event "upload"`. Check every field against the "Populates" column of `trigger-types.md`.
+
+### 5. `.Initiator.User.Email` without a guard
 
 ```gotemplate
-{{- if eq (index .IDPFields "groups") "admins" -}}
+{{- if .Initiator.Admin }}Changed by admin {{.Initiator.Admin.Username}}
+{{- else if .Initiator.User }}Changed by user {{.Initiator.User.Username}}
+{{- else }}Changed by: system{{ end }}
 ```
 
-**Fix** — treat it as a slice and use `slicesContains`:
+`.Initiator` is resolved for provider events only, and even there only one of `.User` / `.Admin` is set; a field read on nil renders empty. For filesystem events the acting user is `.Name`, `.Role`, `.Email`, `.Protocol`, `.IP`.
 
-```gotemplate
-{{- if slicesContains (index .IDPFields "groups") "admins" -}}
-```
+### 6. `.Object.Username` instead of `.Object.User.Username`
 
-**Why.** OIDC claims can be a single string or a JSON array depending on the IdP and the user. When an IdP sends a multi-group user, `groups` is `[]any`; for single-group users, some IdPs emit a bare string. If you must support both, branch on type:
+`.Object` is a lazy wrapper with typed accessors (`.User`, `.Admin`, `.Group`, `.Share`) and `.JSON`: write `{{if .Object.User}}{{.Object.User.Username}}{{end}}` or `{{.Object.JSON}}`.
+
+### 7. `.IDPFields` misses a claim that is not in `custom_fields`
+
+Symptom: an IDP login template always takes the `else` branch. `.IDPFields` contains only the claims listed in the OIDC binding's `custom_fields`; `.Role` and `.Email` are not populated from the role and email claims either. List every claim the template reads, e.g. `custom_fields: ["email", "sftpgo_role"]`. The most frequent OIDC integration issue.
+
+### 8. `.IDPFields` claim is a string or a slice
+
+Claims such as `groups` are a string for some users or IdPs and an array for others, so `eq (index .IDPFields "groups") "admins"` fails on arrays. Use `slicesContains`, or branch on the type:
 
 ```gotemplate
 {{- $g := index .IDPFields "groups" -}}
-{{- if eq (printf "%T" $g) "string" -}}
-  {{- if eq $g "admins" -}}yes{{- end -}}
-{{- else -}}
-  {{- if slicesContains $g "admins" -}}yes{{- end -}}
-{{- end -}}
+{{- if eq (printf "%T" $g) "string" }}{{ if eq $g "admins" }}yes{{ end }}
+{{- else }}{{ if slicesContains $g "admins" }}yes{{ end }}{{ end -}}
 ```
 
-## 4. `.Initiator.User.Email` without a guard
+## Event Manager actions
 
-**Broken:**
+### 9. Trailing slashes are semantic
 
-```gotemplate
-Changed by {{.Initiator.User.Username}} ({{.Initiator.User.Email}})
-```
+- **Delete**: `/inbox/` deletes the contents and keeps the directory, `/inbox` deletes it recursively. `pathJoin` and `path.Clean` strip the trailing slash: write the literal path, or `{{printf "%s/" (pathJoin ...)}}`.
+- **PGP target**: a target ending with `/` is a directory and the output name is derived (encrypt appends `.pgp`, decrypt strips the extension or appends `.dec`); without it the target is the literal output path. "Encrypt next to the source" needs `/{{ pathDir .VirtualPath }}/`: without the slash it works only for files at the root.
+- **Copy with a glob source**: the target is always a directory and each match keeps its name, slash or not; there is no per-file rename with a wildcard.
 
-**Fix:**
+### 10. Copy with a glob source
 
-```gotemplate
-{{- if .Initiator.Admin }}
-Changed by admin: {{.Initiator.Admin.Username}} ({{.Initiator.Admin.Email}})
-{{- else if .Initiator.User }}
-Changed by user: {{.Initiator.User.Username}} ({{.Initiator.User.Email}})
-{{- else }}
-Changed by: system (no initiator)
-{{- end }}
-```
+Target placeholders render once, before the pattern expands: `/dest/{{.Timestamp.Format "20060102T150405"}}` is one directory per run for the whole batch, the supported way to keep runs apart. A matched directory is copied with all its contents, and the disposition moves files only, so an emptied source directory is matched again at every run: keep the archive outside the globbed directory. The pattern applies to the last path component only (`/inbound/*/*` is invalid). On local storage the temporary `.sftpgo-upload.<id>.<name>` files of uploads in progress match `*` too: start the pattern with a negated class, e.g. `[^.]*.csv`.
 
-**Why.** `.Initiator.User` and `.Initiator.Admin` can both be nil — `.Initiator` is only resolved for **provider events**. For filesystem events, IP blocks, certificate events, schedules, and on-demand runs both accessors are nil. Even on provider events, when `.User` is set `.Admin` is nil and vice versa. Accessing a field on nil inside `text/template` renders empty without an error — confusing in the output. The three-way guard above makes the intent explicit and produces a sensible message for the system / fs-event case.
+### 11. Paths that reach further than intended
 
-For filesystem events specifically, the acting user's identity is exposed directly on the event: `.Name`, `.Role`, `.Email`, `.Protocol`, `.IP`. Don't reach for `.Initiator` there.
+- A path condition `/**/batch_ok` also matches `/batch_ok`: `**` matches zero directories. Use `/*/**/batch_ok` to exclude the root.
+- A templated Copy source such as `{{pathDir .VirtualPath}}` renders `/` for root uploads; with a target folder the run fails with `nested copy ... is not supported`. Exclude root uploads with a path condition like `/*/**/*`.
 
-## 5. `.Object.Username` instead of `.Object.User.Username`
+### 12. PGP or Compress with a source folder and no target folder
 
-**Broken:**
+Rejected at save: the derived output has no per-user destination when the source is shared. For in-place processing inside a shared folder set both `folder` and `target_folder` to the same folder. Copy and Extract accept a source-only configuration: it distributes a shared resource into every user's home.
 
-```gotemplate
-{{.Object.Username}}
-```
+### 13. Actions run by the system do not trigger other rules
 
-**Fix:**
+Filesystem changes made by actions or data retention, and provider changes made by the system (`__system__`: rules, JIT provisioning, automatic disables), do not fire other rules. Chain steps as ordered actions of the same rule, which share the event data; for "archive on delete/retention" use the retention **Archive folder** option.
 
-```gotemplate
-{{- if .Object.User}}{{.Object.User.Username}}{{end}}
-```
+### 14. User, role or group filters skip system actions
 
-Or when you want the full JSON:
+Symptom: `no <op> executed` after adding a name, role or group filter, or a scheduled rule on a virtual folder that never does anything. Filesystem actions with source and target folders (or a source folder for source-only operations), IMAP with a target folder and folder-scoped retention run as `__system__`, which has no name, role or groups to match. Scope these rules with trigger and status filters only.
 
-```gotemplate
-{{.Object.JSON}}
-```
+### 15. The backup chain cannot delete or move the backup file
 
-**Why.** `.Object` is a lazy wrapper, not the concrete object. It exposes typed accessors (`.User`, `.Admin`, `.Group`, `.Share`) and a `.JSON` method. Accessing `.Username` directly on `.Object` does not work because the wrapper has no such field.
+Actions chained after Backup get list and download access only on the backups directory: attachments can read the dump, delete/rename/copy are refused. Clean old dumps with a separate folder-scoped retention on the backups folder.
 
-## 6. Unescaped dynamic content in a JSON body
+### 16. File-processing actions fail when the transfer limit is reached
 
-**Broken:**
+Symptom: Copy, Compress, Extract, PGP, ICAP, IMAP, or email/HTTP actions with attachments fail under load, the log shows `task admission denied, total limit reached: N/M`. While reading or writing files an action holds a slot of the global transfer limit (`max_total_transfers`, or 2 in limited license mode), shared with client transfers and counted per node; there is no queue. Size the limit for both, use Copy retries, add a failure action for alerting.
 
-```gotemplate
-{"user":"{{.Name}}","path":"{{.VirtualPath}}"}
-```
+### 17. Microsoft IMAP OAuth2: `AUTHENTICATE failed` after a successful token refresh
 
-Breaks as soon as a username contains a `"` or a path contains a backslash. Also breaks at the action-save step if the template is validated against a JSON parser.
+Exchange Online checks that the account that authorized the OAuth flow can access the mailbox in the action's `Username`. Signing in with **Get** as an admin without Full Access on a shared mailbox gives a valid token that IMAP refuses. Grant Full Access to a delegate (`Add-MailboxPermission -Identity inbound@domain.com -User delegate@domain.com -AccessRights FullAccess`), revoke the old consent from My Apps, run **Get** again as the delegate.
 
-**Fix** — use `toJsonUnquoted` inside pre-quoted positions:
+## Authentication
 
-```gotemplate
-{"user":"{{.Name | toJsonUnquoted}}","path":"{{.VirtualPath | toJsonUnquoted}}"}
-```
+### 18. OIDC login refused: the username claim carries no value
 
-Or skip quoting entirely and let `toJson` emit the quotes:
+The login page shows `Invalid OpenID token`; the log reads `username field "preferred_username" not found, empty or not a string, claims fields: [...]`. `username_field` takes the bare claim name: quotes or spaces never match (they are stripped by `env.d` files and systemd `EnvironmentFile`, kept by Docker `--env-file` and compose `environment:`). A claim returned only by UserInfo needs `query_userinfo`, one behind a scope needs it in `scopes`. `debug` logs the full token.
 
-```gotemplate
-{"user":{{toJson .Name}},"path":{{toJson .VirtualPath}}}
-```
+## Access control and storage
 
-Never hand-roll quoting for dynamic data.
+### 19. Directory rename denied when the two paths carry different restrictions
 
-## 7. `stringReplace` and `stringJoin` argument order
+*Refusal applies from v2.7.20260910.*
 
-Both helpers wrap the corresponding `strings` package functions and keep the standard-library order, which is what trips up people more than they expect when they write the args from memory:
+A directory rename carries its entries, so they are authorized against both paths. When a rename-restricting permission applies inside either tree, or a file pattern filter governs only one path, backends that rename a directory in one operation (local, SFTP) refuse it; S3, GCS and Azure Blob with `rename_mode: 1` check each entry as it moves. Move the contents, or define the same restrictions on both paths. A rename checks only the rename permissions of the two parents, plus `overwrite` to replace a file.
 
-- `stringReplace` is `(s, old, new)` — source first, then `old`, then `new`. Same as `strings.ReplaceAll(s, old, new)`.
-- `stringJoin` is `(strs, sep)` — slice first, separator second. Same as `strings.Join(strs, sep)`.
+### 20. Role resource isolation: role-less resources disappear, cross-role references deny the login
 
-```gotemplate
-{{stringReplace .VirtualPath "/old" "/new"}}    {{/* OK: replace "/old" with "/new" in .VirtualPath */}}
-{{stringJoin .Errors ", "}}                     {{/* OK: join the .Errors slice with ", " */}}
-```
+With `resource_isolation`, role admins see only groups and folders carrying their role; an account whose group or folder has another effective role is refused at login (HTTP 409 on the REST API, not scored by the defender), and a cross-role name answers *does not exist*. Assign the role to the team's groups and folders first, check `GET /api/v2/roles/{name}/storage-compliance` (`reference` rows are the accounts the flag locks out), then enable it.
 
-The most common mistake is calling `stringJoin` with the separator first (`stringJoin "," .Errors`) — Go templates raise a runtime error because the helper expects the slice in the first position and gets a string instead.
-
-## 8. `pathJoin` expects a single `[]string` argument
-
-**Broken:**
-
-```gotemplate
-{{pathJoin "/home" .Name "inbox"}}
-```
-
-**Fix:**
-
-```gotemplate
-{{pathJoin (stringSlice "/home" .Name "inbox")}}
-```
-
-**Why.** `pathJoin` is registered as `func(elems []string) string`, not variadic. Build the slice with `stringSlice`.
-
-## 9. `.FileSize` for a `pre-upload` event is always 0
-
-`pre-*` events fire before the data is seen, so `.FileSize` and `.Elapsed` are `0`. If you need size-based logic, condition on `.Event`:
-
-```gotemplate
-{{if and (eq .Event "upload") (gt .FileSize 104857600)}}
-  Large file uploaded: {{humanizeBytes .FileSize}}
-{{end}}
-```
-
-## 10. Trailing slash on a Filesystem Delete path
-
-**Intentional behavior:**
-
-```yaml
-deletes:
-  - "/user-inbox/"     # deletes the CONTENTS of /user-inbox, keeps the directory
-  - "/user-archive"    # deletes the entire /user-archive directory recursively
-```
-
-This is documented upstream behavior, not a bug. If you template the path:
-
-```gotemplate
-{{pathJoin (stringSlice "/user-inbox/")}}   {{/* loses the trailing slash after path.Clean */}}
-```
-
-`pathJoin` (and Go's `path.Clean`) strips trailing slashes. For delete-contents semantics, **do not run the path through `pathJoin`**; write the literal path with the slash, or re-append the slash after cleaning:
-
-```gotemplate
-{{printf "%s/" (pathJoin (stringSlice "/some/templated/path"))}}
-```
-
-## 11. PGP target derived via `pathDir` needs an explicit trailing slash
-
-The PGP action treats a target ending with `/` as a destination directory and derives the per-file output filename (encrypt: append `.pgp`; decrypt: strip the last extension or append `.dec`). Without the trailing slash the target is a literal output path.
-
-A common config to "encrypt next to the source" templates the parent directory:
-
-```yaml
-target: /{{ pathDir .VirtualPath }}/   # trailing slash REQUIRED
-```
-
-Drop the slash and the rule works only by luck for files at root: `/{{ pathDir "/file.txt" }}` renders to `//`, which `path.Clean`s to `/`. Root is intrinsically a directory, so the derive branch fires anyway and the file lands at `/file.txt.pgp`. For a non-root upload like `/sub/file.txt` the same template renders to `/sub` (no trailing slash → literal output), and PGP would write the encrypted bytes overwriting (or colliding with) the directory `/sub`. Always include the trailing slash for portability across upload paths.
-
-## 12. Source-only PGP / Compress: rejected at validate
-
-PGP (encrypt and decrypt) and Compress reject configurations with `Folder` set and `TargetFolder` empty. These actions produce derived output that has no sensible per-user destination when the source is shared: per-user iteration would replicate identical output across every matching user's home, or race with disposition on the shared source.
-
-Canonical pattern for in-place batch processing inside a shared folder: **set both `Folder` and `TargetFolder` to the same value**. Explicit intent, no inference. Same-folder configurations are valid and runtime collision detection is path-level (`PGP.validate()` rejects `key == value` unconditionally; runtime `checkSamePath` resolves virtual paths through `IsSameResource`).
-
-Copy and Extract are intentionally **not** subject to this rule: their source-only configuration is the documented "distribute a shared resource into every user's home" pattern.
-
-## 13. Copy with a glob source: the target is a destination directory
-
-`executeCopyGlob` builds each destination as `path.Join(target, fi.Name())`, so with a wildcard source the target is a **directory** and every matched entry keeps its own name — with or without a trailing slash. Note the asymmetry with 11: PGP *requires* the slash and derives per-file names, Copy ignores the marker entirely once the source is a glob. There is no per-file renaming with a wildcard; for a chosen output name give the entry a literal source path.
-
-Target placeholders are rendered **before** the pattern expands, so they read the same for every matched entry. `/dest/{{ .Timestamp.Format "20060102T150405" }}` is therefore one directory per run holding the whole batch, and the same holds for `on_source_copied_move_path` — that is the supported way to keep repeated deliveries from overwriting each other. Combined with #14 this produces a config that looks broken but is not: on a scheduled rule `/dest/{{ .ObjectName }}_{{ .Timestamp.Format "20060102T150405" }}` renders `/dest/_<ts>`, a directory with an odd leading underscore, because `.ObjectName` is empty without filesystem context.
-
-Two consequences of the wildcard matching directories too: a matched directory is copied with its whole contents, and the disposition moves files only, so an emptied source directory stays behind and is re-matched on every run. Keep an archive directory **outside** the globbed directory, and note that a nested layout cannot be flattened on the way out — `expandGlob` patterns the last path component only, so `/inbound/*/*` is not a valid source.
-
-## 14. Schedule trigger sees no `.VirtualPath` / `.Event`
-
-If the rule trigger is `schedule` (3) and the template references `.VirtualPath`, the output is empty. Schedules have no filesystem context. Use chained actions (retention action → email template with `.RetentionChecks`) or restructure as a provider/fs-event rule.
-
-## 15. "Template validated OK but webhook receives empty fields"
-
-Root cause is almost always **trigger / field mismatch** — see pitfall 14 above and `trigger-types.md`. The template **compiles** because the keys always exist in the map; the values are just zero-valued for this trigger.
-
-## 16. System-executed actions don't fire other rules
-
-If a rule action runs **as the system** rather than on behalf of a real user, the events that action emits do not chain into other rules. Both axes are filtered:
-
-- **Filesystem operations from system-context actions** — Filesystem actions (rename, copy, delete, compress, PGP, etc.), Data Retention deletes (user- or folder-scoped), and any other fs operation issued by the event manager. The connection protocol (`EventAction` or `DataRetention`) is filtered before fs-event rules are matched. A separate "rename on upload" rule will not see the file the first action wrote.
-- **Provider events from system-driven operations** — provider rules (`Add user`, `Update share`, etc.) explicitly skip events whose executor is `__system__`. Adding/updating users from another rule, automated disables from IP-blocked rules, JIT-provisioning side effects: none of these fire provider-event rules.
-
-The intent is to keep the rule graph predictable and prevent cascading triggers.
-
-**Supported pattern for multi-step workflows:** list multiple actions on the **same** rule, in the desired order. Within a rule, actions execute sequentially and share `EventParams` — no chaining via emitted events is needed (or possible).
-
-**For "trash on delete" or "archive on retention" workflows:** use the **Archive folder** option built into the Data Retention action, not a separate fs-event rule. The retention's own pipeline does the move; a downstream rule would never trigger.
-
-Mitigation: lint templates against the trigger. A human-scale check is to look at `trigger-types.md` "Populates" column for the chosen trigger and confirm every dotted field you reference is in that list.
-
-## 17. Name / role / group filters on a system-context action skip the action
-
-Symptom: an fs action that worked yesterday now logs `no <op> executed` after the rule was edited to add a name, role, or group filter. Or a freshly-built scheduled rule that copies/PGP-encrypts/deletes inside a virtual folder never runs anything despite the schedule firing.
-
-Cause. The synthetic system identity used by system-context actions has no real username, role, or groups (it has the literal name `__system__` and empty role/groups). Per-user condition filters describe real users; checking them against the system identity always fails, and the dispatcher reports "no <op> executed" because no iteration succeeded. This applies to:
-
-- Filesystem actions (rename, delete, mkdir, exist, metadata-check, copy, pgp, compress, extract) when configured with both source and target folders, or with a source folder for source-only ops.
-- IMAP action when a target folder is set.
-- Folder-scoped data retention.
-
-Fix. Remove the user/role/group filter from the rule. System actions describe shared resources, not users. Use trigger and event-status filters to scope a system rule; reserve user filters for per-user rules.
-
-## 18. Microsoft IMAP OAuth2 — `AUTHENTICATE failed` after a successful token refresh
-
-Symptom: an IMAP action against `outlook.office365.com:993` logs `new oauth2 token saved ...` immediately followed by `unable to login using OAuth2 to the IMAP server ...: AUTHENTICATE failed.` The token endpoint succeeded, so it's not a scope or client-secret problem.
-
-Cause. SFTPGo sends the IMAP `Username` field in the SASL XOAUTH2 string; Exchange Online validates that the user who authorized the OAuth flow has access to **that mailbox**. If the action's `Username` points at a shared/service mailbox (e.g. `inbound@domain.com`) but the operator clicked **Get** while signed in as a different account (typically an admin without explicit Full Access on that mailbox), Exchange rejects the AUTHENTICATE even though the token itself is valid.
-
-Fix.
-1. Grant a delegate user Full Access to the target mailbox: `Add-MailboxPermission -Identity inbound@domain.com -User delegate@domain.com -AccessRights FullAccess` (Exchange Online PowerShell).
-2. Revoke the existing app consent from [My Apps](https://myapps.microsoft.com/) so the previous refresh token is invalidated.
-3. Re-run **Get** in the IMAP action form, signing in as `delegate@domain.com`. The new refresh token is bound to that identity and IMAP AUTHENTICATE succeeds.
-
-## 19. Directory rename denied when the two paths carry different restrictions
-
-*Refusal applies from v2.7.20260910; the permission facts below hold on every release.*
-
-Symptom: renaming a directory is denied on the local filesystem or on the SFTP backend, while renaming a file in the same place works.
-
-Cause. A rename carries the entries the directory holds, so they are authorized against both paths. When a per-directory permission that restricts renaming applies inside either tree, or a file pattern filter governs one of the two paths and not the other, the backends that rename a directory in a single operation refuse it; S3, GCS and Azure Blob with `rename_mode: 1` check each entry as it moves instead.
-
-Fix. Move the contents, or define the same permissions and file pattern filters on both paths. Often assumed wrongly: a rename consults only the rename permissions of the two parent directories, plus `overwrite` to replace an existing file — `upload`, `create_dirs` and the delete permissions are not part of it.
-
-## 20. Backup chain cannot delete or rename the backup file
-
-Symptom: an action chained after the Backup action that tries to delete or move the just-produced dump file is denied with a permission error.
-
-Cause. The synthetic user used by the backup chain is granted list and download access only on the backups directory. Email and HTTP attachments can read the dump (PermDownload), but Filesystem actions (delete, rename, copy) targeting the backups directory are refused at the connection layer. This is a security guarantee: even a misrouted or compromised downstream action cannot tamper with backups.
-
-Fix. Don't chain destructive operations after Backup. To clean up old dumps, configure data retention separately on the backups directory (folder-scoped retention with the backups folder as source).
-
-
-## 21. Role resource isolation: role-less resources disappear, cross-role references deny the login
-
-Symptom: after `resource_isolation` is enabled on a role, its administrators no longer see groups and folders they were using, and some accounts can no longer log in on any protocol.
-
-Cause. Isolation scopes a role admin to the groups and folders that carry its role; the ones carrying no role stay visible to global admins only. An account whose group or folder carries a different effective role is refused at login (the defender does not score it), and a cross-role name answers *does not exist* rather than *forbidden*; the denied login is HTTP 409 on the REST API, the save fails validation.
-
-Fix. Assign the role to the groups and folders the team owns first, then read the role storage compliance report (`GET /api/v2/roles/{name}/storage-compliance`, `*` permission) and enable the flag. `violation` rows are stored configurations the allowlist rejects (the account keeps working until its next save), `reference` rows are the accounts the flag locks out; posture rows appear once the role isolates.
-
-## 22. OIDC login refused: the username claim carries no value
-
-Symptom: the IdP authentication succeeds, then the SFTPGo login page reports `Invalid OpenID token` and nothing more.
-
-The server log names the configured claim and lists the claims the token carries:
-
-```
-username field "preferred_username" not found, empty or not a string, claims fields: [sub email_verified name preferred_username given_name family_name email]
-```
-
-Fix. `username_field` takes the claim name alone (`email`, `preferred_username`, `sub`), so a value carrying stray quotes or spaces never matches — a WebAdmin form field is neither shell nor JSON syntax, and quotes are stripped only by `env.d` files and systemd `EnvironmentFile`: a Docker `--env-file` or a compose `environment:` list entry keeps them literally. When the claim name is right, the claim itself may be missing from the ID token: one the IdP returns from the UserInfo endpoint alone needs `query_userinfo` enabled, one gated behind a scope needs that scope in `scopes`. Set `debug` to log the full token while diagnosing.
-
-## 23. A restriction is reached through another spelling of its path
+### 21. A restriction is reached through another spelling of its path
 
 *Applies from v2.8.20261028.*
 
-Symptom: a per-directory permission, a file pattern filter or a denied share path on `/private` does not apply to `/PRIVATE`.
+Only Windows local storage applies the settings of a path to every spelling that resolves to it (and refuses `~` short names and names ending with a dot or space). Every other storage matches the path as written, and wildcard permissions and Event Manager path conditions are text comparisons. Put differing settings on separate virtual folders, whose mount paths match exactly; on Linux use shares that keep names distinct. Docs: [access-control.md](https://raw.githubusercontent.com/sftpgo/docs/enterprise/docs/access-control.md#names-that-reach-the-same-entry).
 
-Cause. On local storage on Windows the settings of a path apply to every spelling the storage resolves to it (letters outside ASCII only when both names contain them), and short names with `~` and names ending with a dot or a space are refused. Every other storage (Linux local, network shares mounted on Linux, SFTP/FTP/HTTP, S3/GCS/Azure) matches the path as written: the storage decides which spellings reach the same file. Wildcard permission paths and Event Manager path conditions are text comparisons, with ASCII case folded only on Windows local storage.
+### 22. Two accounts share one generated home directory
 
-Fix. Assign differing settings at folder level, one virtual folder per area: a mount path is matched exactly. On Linux, use shares that keep names distinct (NFS of a case-sensitive file system; Samba `case sensitive = yes` and `mangled names = no`). Docs: [access-control.md](https://raw.githubusercontent.com/sftpgo/docs/enterprise/docs/access-control.md#names-that-reach-the-same-entry).
+`Bob` and `bob` are distinct usernames in most providers but one directory on storage that ignores case, when the home comes from `users_base_dir`, a role base directory or a group `%username%` template; a username with `~` gets no generated home. With externally provisioned usernames set `naming_rules` to `6` or set `home_dir` explicitly; give each isolated role its own base directory.
 
-## 24. Two accounts share one generated home directory
-
-Symptom: `Bob` and `bob`, or names that differ only outside ASCII, see each other's files; or creating `anna~1` fails with "home_dir is mandatory".
-
-Cause. A home generated from `users_base_dir`, a role base directory or a group `%username%` template is named after the username: usernames distinct in the data provider (SQLite, PostgreSQL, CockroachDB keep letter case) can be one directory on storage that ignores case. A username with `~` gets no generated home, since `~` marks Windows short names.
-
-Fix. With externally provisioned usernames (external auth, pre-login hook, OIDC, LDAP) set `naming_rules` to `6` or set `home_dir` explicitly; give each isolated role its own base directory. A group placeholder value with `[`/`]` in a permission path or `~` in a home or mapped path refuses the login by design.
-
-## 25. Copy, move or action refused: the target is another name of the source
+### 23. Copy, move or action refused: the target is another name of the source
 
 *Applies from v2.8.20261028.*
 
-Symptom: a copy fails with "source and target cannot be the same", a WebDAV `COPY`/`MOVE` returns 403, or a PGP/Compress/Extract action fails, although the paths differ.
+`source and target cannot be the same`, WebDAV `COPY`/`MOVE` 403, or a failing PGP/Compress/Extract with different paths: on local storage the target is the source through a case variant, a hard link or a symbolic link. A WebDAV `MOVE` changing only the case is refused on Windows local storage: use SFTP, FTP, the WebClient or the REST API.
 
-Cause. The target is the source under another name: a letter case variant, a hard link or a symbolic link, recognized on local storage from the identity the storage reports (every platform). A WebDAV `MOVE` that changes only the letter case is refused on Windows local storage.
+### 24. Symbolic links: creation refused, sub-path mount reports an error
 
-Fix. Use a distinct target; for a case-only rename use SFTP, FTP, the WebClient or the REST API: there it works without `overwrite` and leaves the quota unchanged.
+*Applies to v2.8.20261130 and later.*
 
-## 26. Event Manager paths that reach further than intended
-
-- **Path condition `/**/batch_ok` also matches `/batch_ok`**: `**` matches zero directories too. To exclude the root write `/*/batch_ok` (exactly one level) or `/*/**/batch_ok` (one or more).
-- **A templated Copy source can render to `/`**, e.g. `{{pathDir .VirtualPath}}` for an upload at the root. Save-time validation sees only the template; with a target folder set the run fails with a `nested copy ... is not supported` error. Exclude root uploads with a path condition such as `/*/**/*`.
-- **A glob Copy source also matches in-progress atomic uploads**: on local storage the temporary file `.sftpgo-upload.<id>.<name>` sits in the destination directory, and `*` or `*.csv` match it. Start the pattern with a negated class, e.g. `[^.]*.csv`. Matched subdirectories are copied recursively, see 13.
-
-## 27. File-processing actions fail when the transfer limit is reached
-
-Symptom: a Copy, Compress, Extract, PGP, ICAP or IMAP action, or an email/HTTP action with file attachments, fails under load with a cancelled read or write, and the log shows `task admission denied, total limit reached: N/M`.
-
-Cause. While it reads or writes files the action holds a slot of the global concurrent-transfer limit (`max_total_transfers`, or the license cap: 2 in limited mode), shared with client transfers and counted per node. When no slot is free the action fails at once, there is no queue.
-
-Fix. Size the limit for client transfers plus concurrent actions; Copy has a retries setting for transient failures; pair critical actions with a failure action for alerting.
+Clients cannot create symbolic links (`symlink_mode` and `create_symlinks` have no effect). A local sub-path opens inside its folder, so a link on it leading outside the folder is refused (on SFTP folders, any link on the sub-path). Map the link's target as its own folder. Docs: [config-file.md](https://raw.githubusercontent.com/sftpgo/docs/enterprise/docs/config-file.md#symbolic-links-and-permissions).

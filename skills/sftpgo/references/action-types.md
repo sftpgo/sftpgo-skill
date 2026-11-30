@@ -93,6 +93,8 @@ Either `body` or `parts` must be set (not both). Multipart parts need unique `na
 | `split_reports`  | no        | Per-user split notifications. Applies only to user-scoped retention; cannot be combined with `source_folder`.                                                 |
 | `dry_run`        | no        | When `true`, produces the report without deleting files or creating archive copies.                                                                           |
 
+The report records the configured folders plus the folders with deleted, archived (or, in dry run, deletable) files and the folders that could not be checked, at most 10000 per rule execution (`SFTPGO_HOOK__DATA_RETENTION_MAX_RESULTS`); the configured folders are always recorded and marked when the report is truncated. Retention applies to every file regardless of the limit.
+
 ### type 9 — Filesystem
 
 `fs_config.type` discriminates the sub-action. Each sub-action has its own paths/config block; the unused ones are ignored. See `references/trigger-types.md` for which triggers allow this action type.
@@ -113,7 +115,7 @@ Trailing-slash delete semantics: a path ending with `/` deletes the **contents**
 
 Path syntax (glob marker, trailing-slash directory marker) is read from the static action text, never from rendered template output: placeholder output is always literal. So a trailing `/` produced by a placeholder does not flip copy/PGP/ICAP file-vs-directory semantics, and with a source/target virtual folder configured the rendered path stays confined inside the folder (embedded `..` cannot climb above the mount).
 
-Glob support (last path component only, `*`/`?`/`[...]`): Copy, PGP, Delete. `/{{.VirtualPath}}` matches names containing `[`/`*`/`?` exactly; the last component takes a wildcard or a placeholder, not both. PGP/Copy/Delete reject glob + trailing slash on the same entry. With a glob source the Copy target and move path are destination **directories** and each matched entry keeps its name (no per-file rename); target placeholders render before the pattern expands, so a timestamp there names one directory per run. Write targets named by the operator (mkdir, rename target, copy/PGP target and move path, extract dir, quarantine, IMAP path, retention archive path) reject glob chars; read paths (exist, rename source, compress/ICAP/attachment/metadata paths) accept them as literal filename chars. PGP per-entry disposition (`on_source_processed`: 0 keep, 1 delete, 2 move; `on_source_processed_move_path`) mirrors Copy's `on_source_copied`. Single-file PGP source with target ending `/` derives the per-file output name (encrypt: append `.pgp`; decrypt: strip last extension or append `.dec`).
+Glob support (last path component only, `*`/`?`/`[...]`): Copy, PGP, Delete. `/{{.VirtualPath}}` matches names containing `[`/`*`/`?` exactly; the last component takes a wildcard or a placeholder, not both. PGP/Copy/Delete reject glob + trailing slash on the same entry. With a glob source the Copy target and move path are destination **directories** and each matched entry keeps its name (no per-file rename); target placeholders render before the pattern expands, so a timestamp there names one directory per run. Write targets named by the operator (mkdir, rename target, copy/PGP target and move path, extract dir, quarantine, IMAP path, retention archive path) reject glob chars; read paths (exist, rename source, compress/ICAP/attachment/metadata paths) accept them as literal filename chars. PGP per-entry disposition (`on_source_processed`: 0 keep, 1 delete, 2 move; `on_source_processed_move_path`) mirrors Copy's `on_source_copied`. Single-file PGP source with target ending `/` derives the per-file output name (encrypt: append `.pgp`; decrypt: strip last extension or append `.dec`). PGP decrypt with a public key set verifies the signature: it fails for unsigned files and for files signed with another key; leave the public key empty to decrypt without verification.
 
 ### type 13 — IDP account check
 
@@ -127,7 +129,9 @@ Glob support (last path component only, `*`/`?`/`[...]`): Copy, PGP, Delete. `/{
 
 At least one of `template_user`/`template_admin` must be set. Which one is used depends on the IDP binding (user-login vs admin-login).
 
-This action is designed for **JIT (just-in-time) provisioning** after OIDC login. Only supported when the rule is triggered by an IDP login event (`trigger = 7`).
+This action is designed for **JIT (just-in-time) provisioning** after OIDC login. Only supported when the rule is triggered by an IDP login event (`trigger = 7`), with `execute_sync = true`, and it must be the only sync action of the rule.
+
+The rendered `username` must be `{{.Name}}`, the account the login resolved (or the one bound to the `identity_field` claim): a template that renders another username refuses the login with `login refused: the user template renders the username "x", the IDP login is for "y", the template must render {{.Name}} as username`.
 
 See `examples.md` for full templates and `pitfalls.md` for the `.IDPFields` / `custom_fields` gotcha — the role and email claims are exposed inside the template only if they are listed in the OIDC binding's `custom_fields` array.
 

@@ -24,7 +24,7 @@ The authoritative references are the public docs. Fetch them by raw URL when det
 
 Without a valid license SFTPGo runs in **limited mode** with the following restrictions:
 
-- Concurrent transfers are capped at 2 (event actions that read or write files count too, see `pitfalls.md` #27).
+- Concurrent transfers are capped at 2 (event actions that read or write files count too, see `pitfalls.md` #16).
 - Plugins are disabled (count = 0).
 - Only the local filesystem is available as a storage backend.
 - Event Manager actions PGP, Metadata check, ICAP, Identity Provider account check, and Event report are unavailable.
@@ -512,6 +512,46 @@ The **HA license feature (Ultimate tier)** adds, with `SFTPGO_DATA_PROVIDER__NOD
 | Connection list/close, disconnect on user delete or update | Local node only. | Cluster-wide. |
 
 TUS chunked uploads need session affinity in both cases (§5.12). Docs: [clustering.md](https://raw.githubusercontent.com/sftpgo/docs/enterprise/docs/clustering.md).
+
+---
+
+### 5.14 Post-quantum configuration
+
+**What to protect first.** Traffic recorded today can be decrypted once a quantum computer exists ("harvest now, decrypt later"): that threat targets the **key exchange**, so it is the part to make post-quantum. Host and user key signatures only matter against an attacker who has a quantum computer at connection time.
+
+**The defaults are already post-quantum preferred**, nothing to configure:
+
+- SSH: `mlkem768x25519-sha256` (ML-KEM-768 + X25519) is first in `kex_algorithms`; OpenSSH 9.9 and later clients use it.
+- TLS 1.3 on HTTPS, WebDAV, FTPS and telemetry offers the hybrid `X25519MLKEM768` key exchange.
+- SSH signatures (Enterprise v2.8.20261130 and later, standard builds): ML-DSA host and user keys, pure (`ssh-mldsa-44`, `ssh-mldsa-65`, `ssh-mldsa-87`) or hybrid (`ssh-mldsa44-ed25519`), are enabled by default, and an `id_mldsa44_ed25519` host key is generated with the classical ones. FIPS builds do not support ML-DSA: remove ML-DSA host keys and user keys before switching to one.
+
+The client chooses among the algorithms both sides support: clients without post-quantum support fall back to the classical ones. Answering "is SFTPGo post-quantum?" — yes for the key exchange of every client that supports it; for the others, only a strict profile can refuse them.
+
+**Strict profile: post-quantum key exchange only.** It refuses every client that does not support it, so check the client fleet first.
+
+```shell
+# SSH/SFTP: hybrid ML-KEM key exchange only
+SFTPGO_SFTPD__KEX_ALGORITHMS=mlkem768x25519-sha256
+# TLS 1.2 has no post-quantum key exchange: require TLS 1.3 on every TLS listener in use
+SFTPGO_HTTPD__BINDINGS__0__MIN_TLS_VERSION=13
+SFTPGO_WEBDAVD__BINDINGS__0__MIN_TLS_VERSION=13
+SFTPGO_FTPD__BINDINGS__0__MIN_TLS_VERSION=13
+SFTPGO_TELEMETRY__MIN_TLS_VERSION=13
+```
+
+Limits of the strict profile:
+
+- TLS curves are not configurable: a TLS 1.3 client without hybrid support still negotiates X25519, so TLS 1.3 alone enables the post-quantum key exchange without enforcing it.
+- Behind a reverse proxy or load balancer that terminates TLS, the client-side key exchange is the proxy's: configure it there.
+- Keep the classical host keys and the default `host_key_algorithms` / `public_key_algorithms`: restricting them to ML-DSA refuses every client that cannot verify or produce ML-DSA signatures. Users opt in by registering an ML-DSA public key. A pure ML-DSA host key is generated with OpenSSL 3.5+ (`openssl genpkey -algorithm ML-DSA-65`, then exported seed-only) and added to `host_keys` next to the existing ones, see ssh.md §Host keys.
+- TLS certificates from public CAs are signed with RSA or ECDSA: the server authentication over TLS stays classical, the key exchange is what the profile protects.
+
+**Beyond transport:**
+
+- PGP actions of the Event Manager accept post-quantum keys (ML-KEM + X25519 for encryption, ML-DSA + EdDSA for signatures, RFC 9580 v6 format): use them when the recipient supports them. Docs: [filesystem-actions.md §Keys and profile](https://raw.githubusercontent.com/sftpgo/docs/enterprise/docs/filesystem-actions.md).
+- Symmetric cryptography needs no change: Grover's algorithm gives no practical attack on 128-bit keys, so the default SSH and TLS ciphers (AES-128-GCM included), data at rest encryption and secrets encryption are already fine. Do not restrict the cipher lists to 256-bit keys for post-quantum reasons.
+
+Docs: [ssh.md §Post-quantum cryptography](https://raw.githubusercontent.com/sftpgo/docs/enterprise/docs/ssh.md), [config-file.md](https://raw.githubusercontent.com/sftpgo/docs/enterprise/docs/config-file.md) (`sftpd`, `min_tls_version` of each binding), [fips.md](https://raw.githubusercontent.com/sftpgo/docs/enterprise/docs/fips.md).
 
 ---
 

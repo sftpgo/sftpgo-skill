@@ -1,6 +1,6 @@
 {
   "name": "sftpgo-skill",
-  "version": "0.5.0",
+  "version": "0.6.1",
   "description": "Reference skill for SFTPGo: REST API payloads, WebAdmin configuration, deployment recipes, Event Action template authoring, SaaS conventions, OSS-vs-Enterprise awareness. Verified against the SFTPGo source tree.",
   "author": {
     "name": "Nicola Murino",

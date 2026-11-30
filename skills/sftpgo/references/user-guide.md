@@ -110,7 +110,7 @@ Per-backend deep-dive (auth variants, IAM role, SAS, workload identity, etc.):
 - [sftpfs.md](https://raw.githubusercontent.com/sftpgo/docs/enterprise/docs/sftpfs.md)
 - [dare.md](https://raw.githubusercontent.com/sftpgo/docs/enterprise/docs/dare.md) (encrypted local)
 
-**Permissions** are a map `virtual path → list of operation tokens`. Allowed tokens: `*` (all), `list`, `download`, `upload`, `overwrite`, `delete` / `delete_files` / `delete_dirs`, `rename` / `rename_files` / `rename_dirs`, `create_dirs`, `create_symlinks`, `chmod`, `chown`, `chtimes`, `copy`. The map **must** contain `/`; longest-prefix match wins. See the public docs for narrative, and the OpenAPI `User` schema for the exact field list.
+**Permissions** are a map `virtual path → list of operation tokens`. Allowed tokens: `*` (all), `list`, `download`, `upload`, `overwrite`, `delete` / `delete_files` / `delete_dirs`, `rename` / `rename_files` / `rename_dirs`, `create_dirs`, `chmod`, `chown`, `chtimes`, `copy`. The map **must** contain `/`; longest-prefix match wins. See the public docs for narrative, and the OpenAPI `User` schema for the exact field list.
 
 ### 3.2 Groups — condensed merge rules
 

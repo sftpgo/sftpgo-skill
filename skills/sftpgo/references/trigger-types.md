@@ -36,7 +36,7 @@ Rule condition filter (`fs_events`) selects among:
 - `copy` — source and target paths set.
 - `ssh_cmd` — `.VirtualPath` / `.FsPath` are the path the SSH command operated on (e.g. the target of `scp -t /tmp/file`), and `.ObjectName` is its basename. The actual SSH command string (`scp`, `sha1sum`, ...) is **not** exposed to the template — only the legacy external `actions.execute_on` hook receives it via the `SFTPGO_ACTION_SSH_CMD` env var.
 
-Sync vs async: only `upload`, `pre-upload`, `pre-download`, `pre-delete` are accepted in a rule whose action has `relation_options.execute_sync = true`. All other fs events run async regardless of the flag.
+Sync vs async: `relation_options.execute_sync = true` is accepted for filesystem rules whose events are all among `upload`, `pre-upload`, `pre-download`, `pre-delete`, for IDP login rules and for on-demand rules; any other trigger, or a filesystem rule listing other events, is refused at save. Failure actions cannot be sync. `execute_sync` and `execute_before_file_publish` can be combined: the action runs synchronously on the staged temp file and the client's close waits for it. When a sync action with `stop_on_failure` fails, the rule runs only its failure actions: the async actions are not started.
 
 `.Initiator.User` and `.Initiator.Admin` are **both `nil`** for filesystem events — the EventParams built for fs events does not set an initiator. The acting user is in `.Name` / `.Role` / `.Email` / `.Protocol` / `.IP` directly. Don't try `{{.Initiator.User.Email}}` — use `{{.Email}}`.
 
@@ -72,7 +72,7 @@ Fired by the ACME client after a renewal attempt. `.Name` is the domain (or the 
 
 ### trigger 6 — On demand
 
-Triggered by `POST /api/v2/events/rules/{name}/run`. `.Name` is the rule name; per-user fan-out happens through chained actions that resolve users (e.g. retention, event report, share expiration), and those are the actions whose split mode then sets `.Name` to the per-user value.
+Triggered by `POST /api/v2/events/rules/{name}/run` or the WebAdmin **Run** button. The optional JSON body `{"inputs": {"key": "value"}}` (strings only, max 64 KB) is exposed as `.Inputs` (see `template-context.md`). Actions with `execute_sync` run before the response: `200` when they succeeded, `500` with the error of the failed action otherwise; a rule without sync actions answers `202` as soon as its actions are started. A new request runs every action again, including those that succeeded. `.Name` is the rule name; per-user fan-out happens through chained actions that resolve users (e.g. retention, event report, share expiration), and those are the actions whose split mode then sets `.Name` to the per-user value.
 
 ### trigger 7 — IDP login
 
@@ -91,5 +91,7 @@ Fields that are **not** auto-populated for IDP login:
 - `.ExtName`, `.VirtualPath`, `.FsPath`, `.FileSize`, `.Status`, `.Object`, `.Initiator`, `.Errors` — all empty.
 
 Rule sub-filter: `idp_login_events` is `0` = any, `1` = user only, `2` = admin only.
+
+Actions that work on a user (user/transfer quota reset, data retention, filesystem, password/user expiration check, user inactivity check, ICAP, IMAP, share expiration check, event report) run for the user logging in only, and are skipped for admin logins while the rest of the rule still runs (a warning is logged). Folder quota reset is always skipped. Async actions start after the IDP account check, so they find a newly created account.
 
 **If the template refers to a claim, confirm the claim is in `custom_fields`.** Missing `custom_fields` entries are the top cause of "my OIDC template always goes to the default branch".

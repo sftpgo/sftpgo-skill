@@ -114,7 +114,7 @@ Every user must end up with a `home_dir`. If the payload omits it, the server fi
 
 **FTP / HTTP remote directory.** `ftpconfig.remote_directory` / `httpconfig.remote_directory` prepend a server-side starting directory (like the cloud `key_prefix`). It is **not a security boundary** — these backends cannot detect a server-side symlink resolving outside it — so it is opt-in per deployment: the backend name must be listed in the `common.allow_remote_directory` setting (`SFTPGO_COMMON__ALLOW_REMOTE_DIRECTORY`, comma-separated). The gate is enforced at connection time, not on save, so backups restore on nodes where the backend is not enabled; such a stored config is simply rejected at login.
 
-Every user must have `permissions["/"]` set. Permissions are a map `virtual path → operation tokens`: `*` (all), `list`, `download`, `upload`, `overwrite`, `delete` (or `delete_files` + `delete_dirs`), `rename` (or `rename_files` + `rename_dirs`), `create_dirs`, `create_symlinks`, `chmod`, `chown`, `chtimes`, `copy`. Longest-prefix match wins.
+Every user must have `permissions["/"]` set. Permissions are a map `virtual path → operation tokens`: `*` (all), `list`, `download`, `upload`, `overwrite`, `delete` (or `delete_files` + `delete_dirs`), `rename` (or `rename_files` + `rename_dirs`), `create_dirs`, `chmod`, `chown`, `chtimes`, `copy`. Longest-prefix match wins.
 
 ### 1.6 Groups condensed
 
@@ -708,4 +708,4 @@ When asked to produce SFTPGo artefacts:
 
 ---
 
-**Reference version:** v0.6.0 · verified against SFTPGo v2.8.x · upstream <https://sftpgo.com>
+**Reference version:** v0.6.1 · verified against SFTPGo v2.8.x · upstream <https://sftpgo.com>
