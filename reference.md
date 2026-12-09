@@ -439,6 +439,8 @@ What NOT to suggest to a SaaS user: `systemctl` / `Restart-Service` / `docker ru
 
 ### 2.15 Open Source edition and third-party distributions
 
+**Latest OSS release: v2.8.0 (2026-12-08).** Upgrading is supported from 2.7.x only. Backward-incompatible changes to check before calling an upgrade drop-in: clients can no longer create symbolic links; `temp_path`, journald logging, FTP `COMB`, the WebDAV MIME cache settings and DSA keys are removed; `idle_timeout` must be greater than 0; the pre-login hook must return a full user or no change; GCS accepts only service account credentials; passwords and secrets are capped at 255 characters; referenced folders, roles and groups cannot be deleted; downloads from the WebClient, shares and WebDAV are always attachments; the per-host transfer limit counts per client IP; the users and shares multipart upload endpoints are deprecated. New on OSS: virtual folder `subpath` mounts, ML-DSA SSH keys, OIDC PKCE / UserInfo / `require_verified_email`, `{{.VirtualPathBase64}}` / `{{.VirtualTargetPathBase64}}`, and HTTP body placeholders escaped according to the `Content-Type`. Details: `skills/sftpgo/references/deployment.md` §6.1 and the [release notes](https://github.com/drakkan/sftpgo/releases/tag/v2.8.0).
+
 Almost everything in this reference targets the **Enterprise** edition. The **Open Source** edition (`github.com/drakkan/sftpgo`, Docker Hub `drakkan/sftpgo`) has the full protocol stack, every storage backend, the WebAdmin and WebClient, the REST API, basic OIDC, and a basic Event Manager — but it does not have:
 
 - The full Go template engine with `toJson` / helpers / conditions / loops (most examples in §3 and in `examples.md` assume this).

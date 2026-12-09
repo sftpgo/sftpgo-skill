@@ -12,6 +12,7 @@ metadata:
     site: "https://sftpgo.com"
     rest_api_docs: "https://sftpgo.com/rest-api"
     verified_against: "v2.8.x"
+    oss_release: "v2.8.0 (2026-12-08)"
     docs_synced_at: "2026-11-30"
   current_scope:
     - Event Action templates — Go text/template authoring for email / HTTP / command / IDP / IMAP / ICAP / filesystem actions, as accepted both by the REST API (`/api/v2/eventactions`, `/api/v2/eventrules`) and by the WebAdmin UI form fields.
@@ -179,7 +180,7 @@ Example. It shows the style only: do not reuse its content in answers about othe
 
 **When the user's question is about SFTPGo in general** (creating users, groups, shares, setting up event rules, troubleshooting, picking a backend, etc.), start from `references/user-guide.md` — short orientation with pointers into the public docs. Fetch the matching public doc file (raw GitHub URL) before answering a configuration or how-it-works question — the docs may be newer than this skill; its frontmatter description tells you if it's the right one before you commit tokens to the full read.
 
-**When the user's question is about installation, server configuration, or environment variables** (package install, Docker/K8s, editing `sftpgo.json`, composing `SFTPGO_...` env vars, enabling HTTPS / ACME / Defender, data-provider setup, licensing), start from `references/deployment.md`. It contains the env-var naming rule (the part an AI must get exactly right), ready-to-paste `env.d/` recipes, and the sysadmin pitfall list.
+**When the user's question is about installation, server configuration, or environment variables** (package install, Docker/K8s, editing `sftpgo.json`, composing `SFTPGO_...` env vars, enabling HTTPS / ACME / Defender, data-provider setup, licensing), start from `references/deployment.md`. It contains the env-var naming rule (the part an AI must get exactly right), ready-to-paste `env.d/` recipes, and the sysadmin pitfall list. For **upgrades to 2.8** (OSS v2.8.0 was released on 2026-12-08), check the backward-incompatible changes in `references/deployment.md` §6.1 first.
 
 **When the user is on the fully-managed SaaS** (dedicated per-instance subdomain we assigned, custom domain via CNAME onto it, `bucket=default`+`region=default` in their config, mentions "managed service" / "SaaS" / "sftpgo.com plan"), start from `references/saas.md` — the customer has no shell access, so deployment recipes, env vars, and CLI commands are off-limits, and there is a pre-created `default` group wired to the integrated storage that is the right answer for most user-creation questions. If detection is ambiguous, ask the Step 0 question.
 
