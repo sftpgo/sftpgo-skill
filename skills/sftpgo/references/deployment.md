@@ -583,6 +583,26 @@ Docs: [ssh.md §Post-quantum cryptography](https://raw.githubusercontent.com/sft
 - **Windows path escaping in env files.** Use literal backslashes in single-quoted values (`'C:\path'`) or double-escaped (`"C:\\path"`) in double-quoted values. Forward slashes also work and sidestep the escaping question (`C:/ProgramData/SFTPGo Enterprise/tls/fullchain.pem`).
 - **Secret leak in logs.** SFTPGo redacts secrets in its own startup log (`config file used: '...', config loaded: {...}`), but it cannot redact what systemd echoes. Do **not** use `systemd-cat`/`journalctl` `LogLevel=debug` on the unit in a way that dumps env files.
 
+### 6.1 Upgrading to v2.8 — backward-incompatible changes
+
+The Open Source edition v2.8.0 was released on 2026-12-08 (Enterprise has been on the 2.8 line since earlier). Check this list before telling anyone an upgrade is a drop-in replacement. Source: the [v2.8.0 release notes](https://github.com/drakkan/sftpgo/releases/tag/v2.8.0).
+
+- **Upgrade path.** Supported from 2.7.x only: older installs must go to 2.7.x first. Reverting the data provider to 2.7.x drops sub-path mounts on virtual folders, so review them before a downgrade.
+- **Symbolic links.** Clients can no longer create them. Links already on the storage are still followed within each root. The `create_symlinks` permission is still accepted for compatibility and has no effect.
+- **Removed settings.** `temp_path` (ignored if set), journald logging, FTP `COMB` support (`combine_support`), the WebDAV MIME type cache settings (the MIME type now comes from the extension only), DSA keys. Only `temp_path` is documented as ignored when set: remove all of these from the config file and `env.d/` before upgrading.
+- **`idle_timeout` must be greater than 0.** A `0` (previously "no timeout") is now invalid.
+- **Pre-login hook.** It must return a full user object or no modification. A response with a different username is refused.
+- **Google Cloud Storage.** Only service account credentials are accepted.
+- **Size and content limits.** Passwords and encryption secrets are capped at 255 characters, user-editable fields have size limits, names that are not valid UTF-8 are refused, and virtual paths have a maximum length. Only administrators with all permissions can set password hashes.
+- **Referenced objects.** Folders, roles and groups still referenced by users or groups cannot be deleted.
+- **Data provider startup checks.** SQLite refuses to start if foreign keys are not enforced. The memory provider refuses to start if its dump file cannot be loaded.
+- **Client certificates on FTP and WebDAV.** With client certificate auth enabled and no CA configured, client certificates are refused instead of being checked against the system roots.
+- **Downloads served as attachments.** WebClient, shares and WebDAV always send files as attachments (no inline display in the browser).
+- **Per-host limits.** The per-host transfer limit counts per client IP, not per user. `max_per_host_connections` also counts SSH channels.
+- **REST API.** The multipart upload endpoints for users and shares are deprecated: use the streaming upload endpoints.
+
+New in OSS v2.8.0 and worth knowing when answering: virtual folder sub-path mounts (`subpath`), ML-DSA SSH host and user keys, FTP passive port multiplexing and single passive port, OIDC PKCE + UserInfo claims + `require_verified_email`, HTTPD base URL for share links, data provider password read from a file, atomic replacing uploads, conditional writes/copies/removals on S3, Azure Blob and GCS, Event Manager `{{.VirtualPathBase64}}` / `{{.VirtualTargetPathBase64}}` and Content-Type-aware escaping of HTTP body placeholders (see `editions.md` §3).
+
 ---
 
 ## 7. Operational recipes
